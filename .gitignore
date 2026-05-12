@@ -1,0 +1,27 @@
+# Build directories
+build/
+dist/
+out/
+target/
+bin/
+obj/
+.build/
+
+# Compiled binaries
+*.exe
+*.out
+*.app
+*.bin
+*.dll
+*.so
+*.dylib
+*.a
+*.lib
+
+# Object files
+*.o
+*.obj
+
+# Debug files
+*.pdb
+*.dSYM/

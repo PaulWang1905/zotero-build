@@ -1,0 +1,38 @@
+# Zotero .deb build configuration.
+#
+# Flat YAML only: one `key: value` per line.
+# No nesting, no arrays, no multi-line strings.
+# Quotes are optional; matching outer single/double quotes are stripped.
+# Inline comments (` # ...`) are stripped from values.
+
+# Upstream tarball URL
+url: "https://www.zotero.org/download/client/dl?channel=release&platform=linux-x86_64"
+
+# Reproducibility pins. Leave blank to skip the check (the values are
+# always printed). Run `./build-zotero-deb.sh --print-checksums` to fetch
+# the tarball and print the values without building, so you can copy them
+# in here to lock the build to a known-good upstream release.
+expected_version: "9.0.3"
+expected_sha256: "eac751d855b68cfbcf9628699d1bbd19765004ed845d56a77faa035f17a97f6c"
+
+# DEBIAN/control fields
+package: zotero
+architecture: amd64
+section: science
+priority: optional
+depends: "libnss3, libgtk-3-0, libdbus-glib-1-2"
+description_short: "Zotero reference manager"
+description_long: "Zotero is a free, easy-to-use tool to help you collect, organize, cite, and share research sources. This package installs the official upstream Linux build of Zotero into /opt/zotero with a launcher and desktop entry."
+
+# Leave blank to detect from `git config user.name/user.email`,
+# falling back to "Local User <user@localhost>".
+maintainer: "Pauline Wang"
+
+# /usr/share/applications/<package>.desktop fields
+desktop_name: Zotero-Custom
+desktop_comment: "Collect, organize, cite, and share your research sources"
+desktop_exec: "/opt/zotero/zotero %u"
+desktop_icon: "/opt/zotero/icons/icon128.png"
+desktop_categories: "Office;Education;Science;"
+desktop_mimetype: "x-scheme-handler/zotero;application/x-research-info-systems;text/x-bibtex;"
+desktop_startup_wm_class: Zotero
