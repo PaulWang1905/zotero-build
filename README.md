@@ -1,15 +1,99 @@
-# zotero-deb
+# zotero-deb / zotero-rpm
 
-A single bash script that builds a Debian package for
-[Zotero](https://www.zotero.org/) from the official upstream Linux
-tarball.
+Two bash scripts that repackage the official upstream Zotero Linux tarball
+into a native package — `.deb` for Debian/Ubuntu or `.rpm` for Fedora/RHEL.
 
-Same approach as the Spotify / Brave / Slack-style "repackage an upstream
-tarball as `.deb`" scripts and the community `zotero-deb` repo: no
-`debhelper`, no PPAs, no third-party tooling — just `wget`, `tar`,
-`dpkg-deb`, `sha256sum`, and `grep`.
+No `debhelper`, no PPAs, no third-party tooling. All metadata (version pins,
+deps, desktop entry, maintainer) comes from a single [`config.yml`](config.yml).
 
-## Quick start
+---
+
+## RPM — Fedora / RHEL
+
+### Prerequisites (Fedora)
+
+```sh
+sudo dnf install -y rpm-build rpmdevtools wget
+```
+
+### Build the `.rpm`
+
+```sh
+./build-zotero-rpm.sh
+# -> zotero-<version>-1.x86_64.rpm in the current directory
+```
+
+### Install on Fedora
+
+```sh
+sudo rpm -i zotero-*.rpm
+```
+
+Or in one step with the `--install` flag:
+
+```sh
+./build-zotero-rpm.sh --install
+```
+
+### Runtime dependencies on Fedora
+
+The Fedora package names differ from the Debian ones in `config.yml`.
+Before installing, make sure the Fedora equivalents are present:
+
+| Fedora package | Debian name in config.yml | What it does |
+|---|---|---|
+| `nss` | `libnss3` | Mozilla NSS — TLS, certificate handling |
+| `gtk3` | `libgtk-3-0` | GTK3 — main window, menus, dialogs |
+| `dbus-glib` | `libdbus-glib-1-2` | `dlopen`'d at runtime by Zotero's IPC layer |
+
+```sh
+sudo dnf install -y nss gtk3 dbus-glib
+```
+
+> **Note:** The `depends:` field in `config.yml` uses Debian package names
+> (they are written into the `.spec` `Requires:` lines as-is). Since the spec
+> sets `AutoReqProv: no`, RPM won't reject the build, but `dnf` may warn that
+> the listed names don't exist. Install the Fedora equivalents above and the
+> package will work correctly regardless.
+
+### Uninstall
+
+```sh
+sudo rpm -e zotero
+```
+
+This removes the package and purges `/opt/zotero`.
+
+### RPM CLI options
+
+```
+./build-zotero-rpm.sh [options]
+
+  --config FILE       Path to config.yml (default: ./config.yml).
+  --output-dir DIR    Where the .rpm is written (default: cwd).
+  --print-checksums   Download, print version + sha256, exit without building.
+  -h, --help          Show help.
+```
+
+### RPM pipeline
+
+| # | Phase | Action |
+|---|---|---|
+| 1 | download | Fetch tarball into `./build/`. Skipped if cached and sha256 matches. |
+| 2 | sha256 check | Verify against `expected_sha256` if pinned. |
+| 3 | extract | `tar -xf` into `./build/extract/`; locate `application.ini`. |
+| 4 | version check | Parse `Version=` from `application.ini`; verify against `expected_version` if pinned. |
+| 5 | print-checksums | If `--print-checksums`, print pin-ready lines and exit. |
+| 6 | maintainer | Use config value, else `git config user.name/email`, else fallback. |
+| 7 | assemble tree | Stage `opt/zotero/`, `usr/local/bin/zotero` symlink, `.desktop` file. |
+| 8 | write .spec | Generate `~/rpmbuild/SPECS/zotero.spec` from config values. |
+| 9 | rpmbuild | `rpmbuild -bb` — produces the binary `.rpm`. |
+| 10 | archive run | Move artifacts to `./build/archive/<timestamp>-rpm/`, write `manifest.txt`. |
+| 11 | optional install | If `--install`, run `sudo rpm -i`. |
+
+---
+
+### Quick start
 
 **1. Install the runtime dependencies** (so `dpkg -i` won't refuse to
 configure the package later):
@@ -47,7 +131,7 @@ sudo apt install -f              # auto-pulls the missing deps
 ./build-zotero-deb.sh --install
 ```
 
-## Runtime dependencies
+### Runtime dependencies
 
 The built `.deb` declares these `Depends:` (and the script will refuse
 to configure without them):
@@ -61,7 +145,7 @@ to configure without them):
 The list lives in [config.yml](config.yml) under `depends:` — edit it
 there if a future Zotero release changes its dependencies.
 
-## Reproducible builds (pin version + sha256)
+### Reproducible builds (pin version + sha256)
 
 `config.yml` has two optional keys that lock the build to a known-good
 upstream tarball:
@@ -85,7 +169,7 @@ building. Copy the two lines it prints into `config.yml` and you're
 pinned. Re-running the build will now verify against the pins on every
 download.
 
-## Configuration
+### Configuration
 
 All package metadata lives in [config.yml](config.yml) — edit it to
 change the package name, dependencies, description, or desktop entry
@@ -131,7 +215,7 @@ Install paths are derived from `package:` — change it to `foo` and the
 upstream tarball's top-level launcher binary has the same name as the
 package, as Zotero's does.)
 
-## CLI options
+### CLI options
 
 ```
 ./build-zotero-deb.sh [options]
@@ -144,7 +228,7 @@ package, as Zotero's does.)
   -h, --help          Show help.
 ```
 
-## Pipeline
+### Pipeline
 
 The script runs ten labelled phases:
 
@@ -204,7 +288,7 @@ Behaviour:
 When you don't need the history, `rm -rf ./build/archive`. The cached
 tarball at the top of `./build` is independent.
 
-## Resulting package layout
+### Resulting package layout
 
 ```
 /opt/<package>/                                 # full upstream tree
@@ -227,7 +311,7 @@ Description:    <description_short>
                  <description_long>
 ```
 
-## Build-time requirements
+### Build-time requirements
 
 What the **script** needs to build the `.deb` (distinct from the runtime
 deps the *built package* declares — see
@@ -240,7 +324,7 @@ deps the *built package* declares — see
 
 All standard on any Debian / Ubuntu install.
 
-## Notes
+### Notes
 
 - Architecture is `amd64` by default; change `architecture:` in `config.yml`
   and the `url:` if you ever build for a different platform.
@@ -248,3 +332,49 @@ All standard on any Debian / Ubuntu install.
   resulting `.deb` tracks whatever upstream currently marks as the
   `release` channel — pin the version + sha256 if you want builds to be
   reproducible.
+
+---
+
+## Shared: configuration & build history
+
+Both scripts read the same [`config.yml`](config.yml) and write to the same
+`./build/` tree, so the cached tarball is shared between them.
+
+### build/ layout
+
+```
+build/
+  zotero.tar.bz2                         # cached tarball (shared by both scripts)
+  archive/
+    20260512-143022/                     # .deb run
+      extract/  pkg/  zotero_9.0.3_amd64.deb  manifest.txt
+    20260512-143022-rpm/                 # .rpm run (suffix distinguishes)
+      extract/  pkg/  SPECS/  zotero-9.0.3-1.x86_64.rpm  manifest.txt
+    20260512-150244-incomplete-prior/    # quarantined crashed run
+```
+
+- A successful run **moves** intermediate dirs into `archive/<timestamp>/` so
+  the top of `./build/` is always clean for the next run.
+- A crashed run's leftovers are **auto-quarantined** into
+  `archive/<timestamp>-incomplete-prior/` at the start of the next run.
+- `manifest.txt` in each archive dir records the run id, package version,
+  sha256, maintainer, upstream URL, output file path, and build host.
+- To clear history: `rm -rf ./build/archive`. The cached tarball at
+  `./build/zotero.tar.bz2` is independent and unaffected.
+
+### Pinning versions (both scripts)
+
+```sh
+# Get current version + sha256 without building
+./build-zotero-deb.sh --print-checksums   # or build-zotero-rpm.sh
+```
+
+Copy the output into `config.yml`:
+
+```yaml
+expected_version: "9.0.3"
+expected_sha256:  "eac751d855b68cfbcf9628699d1bbd19765004ed845d56a77faa035f17a97f6c"
+```
+
+Both scripts then verify every download against these pins and fail fast
+on mismatch.
