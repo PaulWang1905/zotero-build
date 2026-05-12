@@ -29,7 +29,7 @@ description_long: "Zotero is a free, easy-to-use tool to help you collect, organ
 maintainer: "Pauline Wang"
 
 # /usr/share/applications/<package>.desktop fields
-desktop_name: Zotero-Custom
+desktop_name: Zotero-Custom-Build
 desktop_comment: "Collect, organize, cite, and share your research sources"
 desktop_exec: "/opt/zotero/zotero %u"
 desktop_icon: "/opt/zotero/icons/icon128.png"

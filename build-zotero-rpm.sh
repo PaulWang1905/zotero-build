@@ -50,7 +50,7 @@ Usage: $(basename "$0") [options]
 
 Builds <package>-<version>-1.<arch>.rpm from an upstream Linux tarball.
 Metadata is read from config.yml beside this script.
-Requires: rpm-build rpmdevtools wget (dnf install -y rpm-build rpmdevtools wget)
+Requires: rpm-build wget (dnf install -y rpm-build wget)
 
 Options:
   --config FILE       Path to config.yml (default: $SCRIPT_DIR/config.yml).
@@ -139,7 +139,7 @@ esac
 # Map comma-separated deb deps to space-separated RPM requires
 RPM_REQUIRES="$(printf '%s' "$DEPENDS" | tr ',' '\n' | sed 's/^ *//' | sed 's/ *$//' | tr '\n' ' ')"
 
-for cmd in wget tar sha256sum rpmbuild rpmdev-setuptree; do
+for cmd in wget tar sha256sum rpmbuild; do
     command -v "$cmd" >/dev/null 2>&1 || { echo "Error: '$cmd' required." >&2; exit 1; }
 done
 
@@ -384,6 +384,10 @@ fi
 /opt/${PACKAGE}
 /usr/local/bin/${PACKAGE}
 /usr/share/applications/${PACKAGE}.desktop
+
+%changelog
+* $(date '+%a %b %d %Y') ${MAINTAINER} - ${RPM_VERSION}-1
+- Package upstream Zotero ${VERSION} Linux build
 EOF
 info "Wrote:           $SPEC_FILE"
 
@@ -393,15 +397,18 @@ step 9 "Build .rpm"
 RPM_FILENAME="${PACKAGE}-${RPM_VERSION}-1.${RPM_ARCH}.rpm"
 RPM_PATH="$OUTPUT_DIR/$RPM_FILENAME"
 
-rpmdev-setuptree
+RPM_TOPDIR="$BUILD_DIR/rpmbuild"
+mkdir -p "$RPM_TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 
-cp -a "$PKG_DIR/opt" ~/rpmbuild/SOURCES/
-cp -a "$PKG_DIR/usr" ~/rpmbuild/SOURCES/
-cp "$SPEC_DIR/${PACKAGE}.spec" ~/rpmbuild/SPECS/
-info "Running rpmbuild -bb ~/rpmbuild/SPECS/${PACKAGE}.spec"
-rpmbuild -bb ~/rpmbuild/SPECS/"${PACKAGE}.spec"
+cp -a "$PKG_DIR/opt" "$RPM_TOPDIR/SOURCES/"
+cp -a "$PKG_DIR/usr" "$RPM_TOPDIR/SOURCES/"
+cp "$SPEC_DIR/${PACKAGE}.spec" "$RPM_TOPDIR/SPECS/"
+info "Running rpmbuild -bb (topdir: $RPM_TOPDIR)"
+rpmbuild -bb \
+    --define "_topdir $RPM_TOPDIR" \
+    "$RPM_TOPDIR/SPECS/${PACKAGE}.spec"
 
-BUILT_RPM="$(find ~/rpmbuild/RPMS -name "${PACKAGE}-*.rpm" | head -n1)"
+BUILT_RPM="$(find "$RPM_TOPDIR/RPMS" -name "${PACKAGE}-*.rpm" | head -n1)"
 if [[ -z "$BUILT_RPM" ]]; then
     echo "Error: rpmbuild produced no .rpm" >&2
     exit 1
