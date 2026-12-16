@@ -388,7 +388,9 @@ inside it.
 ### Pinning versions (both scripts)
 
 ```sh
-# Get current version + sha256 without building
+# Get current version + sha256 without building. Blank both pins in
+# config.yml first: with old pins set, the sha256 check stops the run
+# before anything is printed.
 ./build-zotero-deb.sh --print-checksums   # or build-zotero-rpm.sh
 ```
 
@@ -401,3 +403,36 @@ expected_sha256:  "eac751d855b68cfbcf9628699d1bbd19765004ed845d56a77faa035f17a97
 
 Both scripts then verify every download against these pins and fail fast
 on mismatch.
+
+---
+
+## GitHub Actions
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) builds both
+packages on GitHub:
+
+| Job | Runs on | What it does |
+|---|---|---|
+| `.deb (Ubuntu)` | `ubuntu-latest` | `./build-zotero-deb.sh`, then installs the `.deb` with `apt-get` to check its dependencies resolve. |
+| `.rpm (Fedora)` | `fedora:latest` container | `./build-zotero-rpm.sh`, then `rpm -qip`. Not installed, because `depends:` uses Debian names. |
+| `GitHub Release` | `ubuntu-latest` | Tag pushes only: publishes both packages plus `SHA256SUMS` as a release. |
+
+It runs on pushes to `main`, on pull requests, and by hand from the
+Actions tab (**Run workflow**). Changes to Markdown files alone don't
+trigger it. The packages are attached to each run as the `zotero-deb` and
+`zotero-rpm` artifacts. The upstream tarball is cached between runs, keyed
+on `config.yml`.
+
+### Publishing a new Zotero version
+
+1. Update the pins in `config.yml` (see [Pinning versions](#pinning-versions-both-scripts)).
+2. Commit and push to `main`; check that both jobs pass.
+3. Tag the commit with the Zotero version and push the tag:
+
+   ```sh
+   git tag v10.0.10
+   git push origin v10.0.10
+   ```
+
+The release job refuses a tag that doesn't match the packaged version
+(for example `v10.0.9` on a 10.0.10 build).

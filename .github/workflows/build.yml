@@ -1,0 +1,124 @@
+# Builds the .deb and the .rpm from config.yml.
+#
+# - Every push to main, pull request and manual run builds both packages
+#   and attaches them to the run as artifacts.
+# - Pushing a tag vX.Y.Z (matching expected_version in config.yml) also
+#   publishes a GitHub Release with both packages and a SHA256SUMS file.
+name: Build packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deb:
+    name: .deb (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      # The scripts reuse build/zotero.tar.bz2 when its sha256 matches the
+      # pin, so a cache hit skips the ~115 MB download from zotero.org.
+      - name: Restore upstream tarball
+        uses: actions/cache@v6
+        with:
+          path: build/zotero.tar.bz2
+          key: zotero-tarball-${{ hashFiles('config.yml') }}
+
+      - name: Build .deb
+        run: ./build-zotero-deb.sh
+
+      - name: Check that it installs
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y ./zotero_*.deb
+          dpkg -s zotero
+          test -x /opt/zotero/zotero
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zotero-deb
+          path: zotero_*.deb
+          if-no-files-found: error
+          compression-level: 0   # already compressed
+
+  rpm:
+    name: .rpm (Fedora)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - name: Install build tools
+        run: dnf install -y rpm-build wget tar xz findutils gawk hostname git
+
+      - uses: actions/checkout@v7
+
+      - name: Restore upstream tarball
+        uses: actions/cache@v6
+        with:
+          path: build/zotero.tar.bz2
+          key: zotero-tarball-${{ hashFiles('config.yml') }}
+
+      - name: Build .rpm
+        run: ./build-zotero-rpm.sh
+
+      # Not installed here: config.yml's depends uses Debian package names,
+      # which dnf can't resolve (see README).
+      - name: Inspect package
+        run: |
+          rpm -qip zotero-*.rpm
+          echo "Files: $(rpm -qlp zotero-*.rpm | wc -l)"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: zotero-rpm
+          path: zotero-*.rpm
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [deb, rpm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check tag matches the packaged version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(dpkg-deb -f dist/*.deb Version)"
+          if [[ "$TAG" != "v$version" ]]; then
+            echo "::error::Tag $TAG does not match the packaged Zotero version $version (expected v$version)"
+            exit 1
+          fi
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Zotero ${TAG#v}" \
+            --notes "Zotero ${TAG#v} repackaged from the official upstream Linux build. Checksums are in SHA256SUMS." \
+            ./*
