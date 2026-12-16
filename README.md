@@ -86,9 +86,9 @@ This removes the package and purges `/opt/zotero`.
 | 5 | print-checksums | If `--print-checksums`, print pin-ready lines and exit. |
 | 6 | maintainer | Use config value, else `git config user.name/email`, else fallback. |
 | 7 | assemble tree | Stage `opt/zotero/`, `usr/local/bin/zotero` symlink, `.desktop` file. |
-| 8 | write .spec | Generate `~/rpmbuild/SPECS/zotero.spec` from config values. |
-| 9 | rpmbuild | `rpmbuild -bb` — produces the binary `.rpm`. |
-| 10 | archive run | Move artifacts to `./build/archive/<timestamp>-rpm/`, write `manifest.txt`. |
+| 8 | write .spec | Generate `./build/pkg/SPECS/zotero.spec` from config values. |
+| 9 | rpmbuild | `rpmbuild -bb` in a fresh `./build/rpmbuild/` (deleted afterwards) — produces the binary `.rpm`. |
+| 10 | archive run | Keep a versioned copy of the tarball in `./build/tarballs/`; move `extract/` and `pkg/` to `./build/archive/<timestamp>-rpm/`, copy the .rpm in, write `manifest.txt`. |
 | 11 | optional install | If `--install`, run `sudo rpm -i`. |
 
 ---
@@ -243,7 +243,7 @@ The script runs ten labelled phases:
 | 7 | assemble tree    | Lay out `opt/<package>/`, `usr/local/bin/<package>` symlink, and `.desktop` file from the desktop_* config. |
 | 8 | DEBIAN metadata  | Write `control` (with computed `Installed-Size`), `postinst` (refreshes desktop DB), `postrm` (purges `/opt/<package>` on `purge`). |
 | 9 | build the deb    | `dpkg-deb --build --root-owner-group` → `<package>_<version>_<arch>.deb`. |
-| 10 | archive run      | Move `extract/` and `pkg/` to `./build/archive/<timestamp>/`, copy the .deb in, write `manifest.txt`. |
+| 10 | archive run      | Keep a versioned copy of the tarball in `./build/tarballs/`; move `extract/` and `pkg/` to `./build/archive/<timestamp>-deb/`, copy the .deb in, write `manifest.txt`. |
 | 11 | optional install | If `--install` was passed, `sudo dpkg -i` then `sudo apt install -f`. |
 
 ### Working directory & build history
@@ -256,13 +256,16 @@ you can always go back and see exactly which inputs produced which
 ```
 build/
   zotero.tar.bz2                       # cached tarball (reused on next run)
+  tarballs/                            # one kept copy per upstream version
+    zotero-10.0.10.tar.xz
+    zotero-10.0.10.tar.xz.sha256
   archive/
-    20260512-143022/                   # one run = one dated dir
+    20260512-143022-deb/               # one run = one dated dir
       extract/                         #   the upstream tree as built from
-      pkg/                             #   the .deb staging tree
-      zotero_7.0.11_amd64.deb          #   copy of the produced .deb
+      pkg/                             #   the .deb staging tree (incl. DEBIAN/)
+      zotero_10.0.10_amd64.deb         #   copy of the produced .deb
       manifest.txt                     #   version, sha256, maintainer, host, ...
-    20260512-150244/
+    20260512-150244-deb/
       ...
     20260512-150244-incomplete-prior/  # leftovers from an interrupted run
       extract/                         #   (auto-quarantined on next run)
@@ -271,7 +274,7 @@ build/
 Behaviour:
 
 - **No data is wiped.** A successful run *moves* `extract/` and `pkg/`
-  into `archive/<timestamp>/` so the top of `./build/` is clean for the
+  into `archive/<timestamp>-deb/` so the top of `./build/` is clean for the
   next run.
 - **Interrupted runs are quarantined.** If a previous run died before
   archiving and left `extract/` or `pkg/` at the top of `./build/`, the
@@ -280,13 +283,20 @@ Behaviour:
 - **Cached tarball.** `./build/zotero.tar.bz2` is reused when its
   sha256 matches `expected_sha256`. Set the pin in `config.yml` and
   subsequent runs skip the download entirely.
+- **Tarball backups.** Every successful build keeps a copy of the
+  upstream tarball as `./build/tarballs/<package>-<version>.tar.xz`, with
+  a `.sha256` file beside it (`cd build/tarballs && sha256sum -c *.sha256`).
+  A version already kept is not copied again. If upstream ever re-releases
+  the same version with different bytes, both are kept; the new one gets
+  the first 12 characters of its sha256 in its name.
 - **`manifest.txt`** in each archive directory records the run id,
-  timestamp, package version, sha256, maintainer, upstream URL, output
-  `.deb` path, and build host — enough to reproduce or audit the build
-  later.
+  timestamp, package version, sha256, tarball backup path, maintainer,
+  upstream URL, output `.deb` path, and build host — enough to reproduce
+  or audit the build later.
 
 When you don't need the history, `rm -rf ./build/archive`. The cached
-tarball at the top of `./build` is independent.
+tarball at the top of `./build` and the backups in `./build/tarballs/`
+are independent.
 
 ### Resulting package layout
 
@@ -338,29 +348,42 @@ All standard on any Debian / Ubuntu install.
 ## Shared: configuration & build history
 
 Both scripts read the same [`config.yml`](config.yml) and write to the same
-`./build/` tree, so the cached tarball is shared between them.
+`./build/` tree in the same layout, so the cached tarball and the tarball
+backups are shared between them.
 
 ### build/ layout
 
 ```
 build/
-  zotero.tar.bz2                         # cached tarball (shared by both scripts)
+  zotero.tar.bz2                         # cached tarball (shared; xz inside despite the name)
+  tarballs/                              # one kept copy per upstream version (shared)
+    zotero-9.0.3.tar.xz      zotero-9.0.3.tar.xz.sha256
+    zotero-10.0.10.tar.xz    zotero-10.0.10.tar.xz.sha256
   archive/
-    20260512-143022/                     # .deb run
-      extract/  pkg/  zotero_9.0.3_amd64.deb  manifest.txt
-    20260512-143022-rpm/                 # .rpm run (suffix distinguishes)
-      extract/  pkg/  SPECS/  zotero-9.0.3-1.x86_64.rpm  manifest.txt
+    20261216-111844-deb/                 # .deb run
+      extract/  pkg/{DEBIAN,opt,usr}/  zotero_10.0.10_amd64.deb     manifest.txt
+    20261216-111915-rpm/                 # .rpm run: same layout
+      extract/  pkg/{SPECS,opt,usr}/   zotero-10.0.10-1.x86_64.rpm  manifest.txt
     20260512-150244-incomplete-prior/    # quarantined crashed run
 ```
 
-- A successful run **moves** intermediate dirs into `archive/<timestamp>/` so
-  the top of `./build/` is always clean for the next run.
+- A successful run **moves** intermediate dirs into
+  `archive/<timestamp>-deb/` or `archive/<timestamp>-rpm/` so the top of
+  `./build/` is always clean for the next run. The RPM script's
+  `rpmbuild/` scratch dir is recreated empty for each build and deleted
+  afterwards (it only holds copies of `pkg/`).
 - A crashed run's leftovers are **auto-quarantined** into
   `archive/<timestamp>-incomplete-prior/` at the start of the next run.
 - `manifest.txt` in each archive dir records the run id, package version,
-  sha256, maintainer, upstream URL, output file path, and build host.
+  sha256, tarball backup path, maintainer, upstream URL, output file path,
+  and build host.
 - To clear history: `rm -rf ./build/archive`. The cached tarball at
-  `./build/zotero.tar.bz2` is independent and unaffected.
+  `./build/zotero.tar.bz2` and the backups in `./build/tarballs/` are
+  independent and unaffected.
+
+Archive dirs from before 2026-12-16 use the older names: `<timestamp>/`
+for .deb runs, and `.rpm` runs keep `SPECS/` beside `pkg/` instead of
+inside it.
 
 ### Pinning versions (both scripts)
 

@@ -38,6 +38,17 @@ elapsed() {
     s=$(( s % 60 ))
     if (( m > 0 )); then printf '%dm %ds' "$m" "$s"; else printf '%ds' "$s"; fi
 }
+# Tarball extension from its magic bytes (upstream ships .tar.xz, but the
+# cache file is named zotero.tar.bz2, so the name says nothing).
+tarball_ext() {
+    case "$(head -c 6 "$1" | od -An -tx1 | tr -d ' \n')" in
+        fd377a585a00*) echo tar.xz  ;;
+        425a68*)       echo tar.bz2 ;;
+        1f8b*)         echo tar.gz  ;;
+        28b52ffd*)     echo tar.zst ;;
+        *)             echo tar     ;;
+    esac
+}
 
 INSTALL=0
 PRINT_CHECKSUMS=0
@@ -145,13 +156,15 @@ done
 [[ -d "$OUTPUT_DIR" ]] || { echo "Error: output dir '$OUTPUT_DIR' missing." >&2; exit 1; }
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
-# Work in ./build under the current directory. Each successful run is
-# archived under ./build/archive/<timestamp>/ with extract/, pkg/, the
-# built .deb, and a manifest. The cached tarball stays at the top of
-# ./build for the next run's sha256 cache check.
+# Work in ./build under the current directory (shared with
+# build-zotero-rpm.sh, which uses the same layout):
+#   build/zotero.tar.bz2              cached tarball, reused by the next run
+#   build/tarballs/<pkg>-<ver>.tar.*  one kept copy per upstream version
+#   build/archive/<timestamp>-deb/    extract/, pkg/, the .deb, manifest.txt
 BUILD_DIR="$(pwd)/build"
 RUN_TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-ARCHIVE_DIR="$BUILD_DIR/archive/$RUN_TIMESTAMP"
+ARCHIVE_DIR="$BUILD_DIR/archive/${RUN_TIMESTAMP}-deb"
+TARBALL_STORE="$BUILD_DIR/tarballs"
 mkdir -p "$BUILD_DIR/archive"
 
 # ---- run banner -----------------------------------------------------------
@@ -409,17 +422,36 @@ DEB_FILE_COUNT="$(dpkg-deb -c "$DEB_PATH" 2>/dev/null | grep -cv '^d')"
 ok "Built $(basename "$DEB_PATH")  ($(human_size "$DEB_BYTES"), $DEB_FILE_COUNT files inside)"
 
 # ---- 10. archive this run ------------------------------------------------
-# Move the rebuildable artifacts under archive/<timestamp>/, copy the
-# .deb in for record-keeping, and write a manifest.txt summarizing what
-# produced this build. Cached tarball stays at $BUILD_DIR/zotero.tar.bz2.
+# Keep a versioned copy of the upstream tarball, move the rebuildable
+# artifacts under archive/<timestamp>-deb/, copy the .deb in for
+# record-keeping, and write a manifest.txt summarizing what produced this
+# build. Cached tarball stays at $BUILD_DIR/zotero.tar.bz2.
 step 10 "Archive this run"
+# A copy, not a hard link: the next download writes over the cache file
+# in place, which would also overwrite a linked backup.
+mkdir -p "$TARBALL_STORE"
+TARBALL_EXT="$(tarball_ext "$TARBALL")"
+TARBALL_BACKUP="$TARBALL_STORE/${PACKAGE}-${VERSION}.${TARBALL_EXT}"
+if [[ -f "$TARBALL_BACKUP" && "$(sha256sum "$TARBALL_BACKUP" | awk '{print $1}')" != "$ACTUAL_SHA256" ]]; then
+    warn "A different tarball is already kept for $VERSION; keeping both (upstream re-released it)"
+    TARBALL_BACKUP="$TARBALL_STORE/${PACKAGE}-${VERSION}-${ACTUAL_SHA256:0:12}.${TARBALL_EXT}"
+fi
+if [[ -f "$TARBALL_BACKUP" ]]; then
+    TARBALL_BACKUP_NOTE="already kept"
+else
+    cp --reflink=auto "$TARBALL" "$TARBALL_BACKUP.part"
+    printf '%s  %s\n' "$ACTUAL_SHA256" "$(basename "$TARBALL_BACKUP")" > "$TARBALL_BACKUP.sha256"
+    mv "$TARBALL_BACKUP.part" "$TARBALL_BACKUP"
+    TARBALL_BACKUP_NOTE="copied from $TARBALL"
+fi
+info "Tarball backup:  $TARBALL_BACKUP  ($TARBALL_BACKUP_NOTE)"
 mkdir -p "$ARCHIVE_DIR"
 mv "$EXTRACT_DIR" "$ARCHIVE_DIR/"
 mv "$PKG_DIR"     "$ARCHIVE_DIR/"
 cp "$DEB_PATH"    "$ARCHIVE_DIR/"
 cat > "$ARCHIVE_DIR/manifest.txt" <<EOF
 Run timestamp:   $(date '+%Y-%m-%d %H:%M:%S %z')
-Run id:          ${RUN_TIMESTAMP}
+Run id:          ${RUN_TIMESTAMP}-deb
 
 Package:         ${PACKAGE}
 Version:         ${VERSION}
@@ -429,6 +461,7 @@ Maintainer:      ${MAINTAINER}
 
 Upstream URL:    ${URL}
 Tarball bytes:   ${TARBALL_BYTES}
+Tarball backup:  ${TARBALL_BACKUP}
 Deb output:      ${DEB_PATH}
 Deb archived:    ${ARCHIVE_DIR}/$(basename "$DEB_PATH")
 Deb bytes:       ${DEB_BYTES}
@@ -471,6 +504,7 @@ info ".deb size:       $(human_size "$DEB_BYTES")  ($DEB_BYTES bytes)"
 info "Files in .deb:   $DEB_FILE_COUNT"
 info ""
 info "Deb file:        $DEB_PATH"
+info "Tarball backup:  $TARBALL_BACKUP"
 info "Archive:         $ARCHIVE_DIR"
 info "Manifest:        $ARCHIVE_DIR/manifest.txt"
 hr

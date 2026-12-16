@@ -12,8 +12,8 @@ url: "https://www.zotero.org/download/client/dl?channel=release&platform=linux-x
 # always printed). Run `./build-zotero-deb.sh --print-checksums` to fetch
 # the tarball and print the values without building, so you can copy them
 # in here to lock the build to a known-good upstream release.
-expected_version: "9.0.3"
-expected_sha256: "eac751d855b68cfbcf9628699d1bbd19765004ed845d56a77faa035f17a97f6c"
+expected_version: "10.0.10"
+expected_sha256: "2b2fbf300b3264e62a8acb5d944696001c3ff6631934620ce5f0b9621e85354d"
 
 # DEBIAN/control fields
 package: zotero

@@ -38,6 +38,17 @@ elapsed() {
     s=$(( s % 60 ))
     if (( m > 0 )); then printf '%dm %ds' "$m" "$s"; else printf '%ds' "$s"; fi
 }
+# Tarball extension from its magic bytes (upstream ships .tar.xz, but the
+# cache file is named zotero.tar.bz2, so the name says nothing).
+tarball_ext() {
+    case "$(head -c 6 "$1" | od -An -tx1 | tr -d ' \n')" in
+        fd377a585a00*) echo tar.xz  ;;
+        425a68*)       echo tar.bz2 ;;
+        1f8b*)         echo tar.gz  ;;
+        28b52ffd*)     echo tar.zst ;;
+        *)             echo tar     ;;
+    esac
+}
 
 INSTALL=0
 PRINT_CHECKSUMS=0
@@ -146,9 +157,16 @@ done
 [[ -d "$OUTPUT_DIR" ]] || { echo "Error: output dir '$OUTPUT_DIR' missing." >&2; exit 1; }
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
+# Work in ./build under the current directory (shared with
+# build-zotero-deb.sh, which uses the same layout):
+#   build/zotero.tar.bz2              cached tarball, reused by the next run
+#   build/tarballs/<pkg>-<ver>.tar.*  one kept copy per upstream version
+#   build/archive/<timestamp>-rpm/    extract/, pkg/, the .rpm, manifest.txt
+#   build/rpmbuild/                   rpmbuild scratch, removed after the build
 BUILD_DIR="$(pwd)/build"
 RUN_TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 ARCHIVE_DIR="$BUILD_DIR/archive/${RUN_TIMESTAMP}-rpm"
+TARBALL_STORE="$BUILD_DIR/tarballs"
 mkdir -p "$BUILD_DIR/archive"
 
 # ---- run banner -----------------------------------------------------------
@@ -339,7 +357,9 @@ info "Staged content:  $PKG_FILE_COUNT files, $(human_size "$PKG_BYTES")"
 
 # ---- 8. write .spec file -------------------------------------------------
 step 8 "Write .spec file"
-SPEC_DIR="$BUILD_DIR/SPECS"
+# Inside pkg/, next to opt/ and usr/, like DEBIAN/ in the .deb build, so
+# both scripts archive the same layout. Only opt/ and usr/ are packaged.
+SPEC_DIR="$PKG_DIR/SPECS"
 mkdir -p "$SPEC_DIR"
 SPEC_FILE="$SPEC_DIR/${PACKAGE}.spec"
 
@@ -397,7 +417,10 @@ step 9 "Build .rpm"
 RPM_FILENAME="${PACKAGE}-${RPM_VERSION}-1.${RPM_ARCH}.rpm"
 RPM_PATH="$OUTPUT_DIR/$RPM_FILENAME"
 
+# Start from an empty topdir: cp -a below merges into an existing
+# SOURCES/opt, so files left by an older version would end up in this RPM.
 RPM_TOPDIR="$BUILD_DIR/rpmbuild"
+rm -rf "$RPM_TOPDIR"
 mkdir -p "$RPM_TOPDIR"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
 
 cp -a "$PKG_DIR/opt" "$RPM_TOPDIR/SOURCES/"
@@ -414,16 +437,38 @@ if [[ -z "$BUILT_RPM" ]]; then
     exit 1
 fi
 mv "$BUILT_RPM" "$RPM_PATH"
+rm -rf "$RPM_TOPDIR"   # only copies of pkg/ and the spec; both are archived
 
 RPM_BYTES="$(stat -c %s "$RPM_PATH")"
 ok "Built $(basename "$RPM_PATH")  ($(human_size "$RPM_BYTES"))"
 
 # ---- 10. archive this run ------------------------------------------------
+# Keep a versioned copy of the upstream tarball, move the rebuildable
+# artifacts under archive/<timestamp>-rpm/, copy the .rpm in for
+# record-keeping, and write a manifest.txt summarizing what produced this
+# build. Cached tarball stays at $BUILD_DIR/zotero.tar.bz2.
 step 10 "Archive this run"
+# A copy, not a hard link: the next download writes over the cache file
+# in place, which would also overwrite a linked backup.
+mkdir -p "$TARBALL_STORE"
+TARBALL_EXT="$(tarball_ext "$TARBALL")"
+TARBALL_BACKUP="$TARBALL_STORE/${PACKAGE}-${VERSION}.${TARBALL_EXT}"
+if [[ -f "$TARBALL_BACKUP" && "$(sha256sum "$TARBALL_BACKUP" | awk '{print $1}')" != "$ACTUAL_SHA256" ]]; then
+    warn "A different tarball is already kept for $VERSION; keeping both (upstream re-released it)"
+    TARBALL_BACKUP="$TARBALL_STORE/${PACKAGE}-${VERSION}-${ACTUAL_SHA256:0:12}.${TARBALL_EXT}"
+fi
+if [[ -f "$TARBALL_BACKUP" ]]; then
+    TARBALL_BACKUP_NOTE="already kept"
+else
+    cp --reflink=auto "$TARBALL" "$TARBALL_BACKUP.part"
+    printf '%s  %s\n' "$ACTUAL_SHA256" "$(basename "$TARBALL_BACKUP")" > "$TARBALL_BACKUP.sha256"
+    mv "$TARBALL_BACKUP.part" "$TARBALL_BACKUP"
+    TARBALL_BACKUP_NOTE="copied from $TARBALL"
+fi
+info "Tarball backup:  $TARBALL_BACKUP  ($TARBALL_BACKUP_NOTE)"
 mkdir -p "$ARCHIVE_DIR"
 mv "$EXTRACT_DIR" "$ARCHIVE_DIR/"
 mv "$PKG_DIR"     "$ARCHIVE_DIR/"
-mv "$SPEC_DIR"    "$ARCHIVE_DIR/"
 cp "$RPM_PATH"    "$ARCHIVE_DIR/"
 cat > "$ARCHIVE_DIR/manifest.txt" <<EOF
 Run timestamp:   $(date '+%Y-%m-%d %H:%M:%S %z')
@@ -438,6 +483,7 @@ Maintainer:      ${MAINTAINER}
 
 Upstream URL:    ${URL}
 Tarball bytes:   ${TARBALL_BYTES}
+Tarball backup:  ${TARBALL_BACKUP}
 RPM output:      ${RPM_PATH}
 RPM archived:    ${ARCHIVE_DIR}/$(basename "$RPM_PATH")
 RPM bytes:       ${RPM_BYTES}
@@ -447,8 +493,7 @@ Config file:     ${CONFIG_FILE}
 EOF
 info "Archive:         $ARCHIVE_DIR"
 info "  extract/       moved from $BUILD_DIR/extract"
-info "  pkg/           moved from $BUILD_DIR/pkg"
-info "  SPECS/         moved from $BUILD_DIR/SPECS"
+info "  pkg/           moved from $BUILD_DIR/pkg  (includes SPECS/)"
 info "  $(basename "$RPM_PATH")   copied from $OUTPUT_DIR"
 info "  manifest.txt   written"
 
@@ -476,6 +521,7 @@ info "SHA256:          $ACTUAL_SHA256"
 info ".rpm size:       $(human_size "$RPM_BYTES")  ($RPM_BYTES bytes)"
 info ""
 info "RPM file:        $RPM_PATH"
+info "Tarball backup:  $TARBALL_BACKUP"
 info "Archive:         $ARCHIVE_DIR"
 info "Manifest:        $ARCHIVE_DIR/manifest.txt"
 hr
